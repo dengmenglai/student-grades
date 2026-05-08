@@ -1,4 +1,4 @@
-import Chart from 'chart.js/auto';
+import Chart, { type TooltipItem } from 'chart.js/auto';
 
 // ==================== Types ====================
 
@@ -500,6 +500,7 @@ function getTabsForFocus(): { id: string; label: string }[] {
   if (focusTarget?.type === 'student') {
     return [
       { id: 'stu-scores', label: '各科成绩' },
+      { id: 'stu-rank-line', label: '各科排名' },
       { id: 'stu-radar', label: '能力雷达' },
       { id: 'stu-rank', label: '总分排名' },
     ];
@@ -608,6 +609,52 @@ function drawStudentChart(ctx: CanvasRenderingContext2D, tabId: string, studentI
         }] : [])],
       },
       options: chartBarOpts(gridColor, textColor),
+    });
+  } else if (tabId === 'stu-rank-line') {
+    // Calculate this student's rank in each subject
+    const ranks = SUBJECTS.map(sub => {
+      const allScores = students.map(s => s[sub.key]).sort((a, b) => b - a);
+      return allScores.indexOf(stu[sub.key]) + 1;
+    });
+    chartA = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: SUBJECTS.map(s => s.label),
+        datasets: [{
+          label: `${stu.name} 科目排名`,
+          data: ranks,
+          borderColor: 'rgba(59,130,246,0.9)',
+          backgroundColor: 'rgba(59,130,246,0.1)',
+          pointBackgroundColor: ranks.map(r => r === 1 ? 'rgba(245,158,11,1)' : r <= 3 ? 'rgba(34,197,94,1)' : 'rgba(59,130,246,1)'),
+          pointRadius: ranks.map(r => r <= 3 ? 7 : 5),
+          pointHoverRadius: 9,
+          borderWidth: 2,
+          fill: true,
+          tension: 0.3,
+        }],
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'top', labels: { color: textColor, usePointStyle: true, padding: 12 } },
+          tooltip: {
+            callbacks: {
+              label: (tooltipItem: TooltipItem<'line'>) => `第 ${tooltipItem.parsed.y} 名`,
+            },
+          },
+        },
+        scales: {
+          x: { ticks: { color: textColor }, grid: { color: gridColor } },
+          y: {
+            reverse: true,
+            min: 1,
+            max: students.length,
+            ticks: { color: textColor, stepSize: 1, callback: (val: string | number) => `第${val}名` },
+            grid: { color: gridColor },
+            title: { display: true, text: '排名', color: textColor },
+          },
+        },
+      },
     });
   } else if (tabId === 'stu-radar') {
     const stuRates = SUBJECTS.map(sub => Math.round(stu[sub.key] / sub.full * 1000) / 10);
