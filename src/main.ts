@@ -25,7 +25,7 @@ interface ClassStats {
 
 // ==================== Constants ====================
 
-const STORAGE_KEY = 'class-grades-data';
+const STORAGE_KEY = 'class-grades-v2';
 const PASS_LINE = 60;
 const EXCELLENT_LINE = 85;
 const TOTAL_PASS_LINE = 360; // 6科*60
@@ -50,6 +50,23 @@ function loadStudents(): Student[] {
   } catch {
     return [];
   }
+}
+
+function insertTestData(): void {
+  if (localStorage.getItem(STORAGE_KEY)) return; // 已有数据则不覆盖
+  students = [
+    { id: genId(), name: '张明远', chinese: 132, math: 145, english: 138, physics: 92, chemistry: 88, biology: 85 },
+    { id: genId(), name: '李思涵', chinese: 141, math: 128, english: 143, physics: 78, chemistry: 82, biology: 90 },
+    { id: genId(), name: '王子轩', chinese: 118, math: 142, english: 105, physics: 95, chemistry: 91, biology: 79 },
+    { id: genId(), name: '赵雨萱', chinese: 138, math: 110, english: 135, physics: 72, chemistry: 68, biology: 75 },
+    { id: genId(), name: '刘浩然', chinese: 125, math: 138, english: 122, physics: 88, chemistry: 85, biology: 82 },
+    { id: genId(), name: '陈思琪', chinese: 144, math: 95, english: 140, physics: 65, chemistry: 70, biology: 78 },
+    { id: genId(), name: '杨子墨', chinese: 108, math: 148, english: 98, physics: 96, chemistry: 93, biology: 88 },
+    { id: genId(), name: '吴欣怡', chinese: 135, math: 118, english: 130, physics: 80, chemistry: 76, biology: 72 },
+    { id: genId(), name: '周子涵', chinese: 120, math: 130, english: 115, physics: 85, chemistry: 80, biology: 70 },
+    { id: genId(), name: '孙梓萱', chinese: 140, math: 105, english: 142, physics: 58, chemistry: 62, biology: 68 },
+  ];
+  saveStudents(students);
 }
 
 function saveStudents(data: Student[]): void {
@@ -699,5 +716,6 @@ function render(): void {
 // ==================== Init ====================
 
 export function initApp(): void {
+  insertTestData();
   render();
 }
