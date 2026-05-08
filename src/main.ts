@@ -92,6 +92,10 @@ let editingId: string | null = null;
 let sortField: string = 'total';
 let sortAsc = false; // default descending for scores
 
+// Focus: null = class overview, student id / subject key for detail view
+type FocusTarget = { type: 'student'; id: string } | { type: 'subject'; key: string } | null;
+let focusTarget: FocusTarget = null;
+
 // Chart instances
 let chartA: Chart | null = null;
 let chartB: Chart | null = null;
@@ -357,12 +361,21 @@ function renderTable(): HTMLElement {
     const rankStyle = s.rank <= 3 ? 'color: var(--accent); font-weight: 700;' : '';
     row.appendChild(h('td', { className: 'px-3 py-2.5', style: rankStyle }, [String(s.rank)]));
 
-    // Name
-    row.appendChild(h('td', { className: 'px-3 py-2.5 font-medium' }, [s.name]));
+    // Name (clickable → focus student)
+    const nameTd = h('td', {
+      className: 'px-3 py-2.5 font-medium cursor-pointer',
+      style: 'text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; text-decoration-color: var(--muted);',
+      onClick: () => { focusTarget = { type: 'student', id: s.id }; render(); },
+    }, [s.name]);
 
-    // Subjects
+    // Subjects (clickable → focus subject)
     for (const sub of SUBJECTS) {
-      row.appendChild(h('td', { className: 'px-3 py-2.5', style: scoreStyle(s[sub.key], sub.full) }, [String(s[sub.key])]));
+      const baseStyle = scoreStyle(s[sub.key], sub.full);
+      row.appendChild(h('td', {
+        className: 'px-3 py-2.5 cursor-pointer',
+        style: baseStyle + ' text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; text-decoration-color: var(--border);',
+        onClick: () => { focusTarget = { type: 'subject', key: sub.key }; render(); },
+      }, [String(s[sub.key])]));
     }
 
     // Total
@@ -397,21 +410,38 @@ function renderTable(): HTMLElement {
 
 // ==================== Render: Charts ====================
 
+const SUBJECT_COLORS = [
+  'rgba(59,130,246,0.7)', 'rgba(34,197,94,0.7)', 'rgba(245,158,11,0.7)',
+  'rgba(168,85,247,0.7)', 'rgba(236,72,153,0.7)', 'rgba(20,184,166,0.7)',
+];
+
 function renderCharts(): HTMLElement | null {
   if (students.length === 0) return null;
 
   const card = h('div', { className: 'rounded-xl p-4 mb-5', style: 'background: var(--card); border: 1px solid var(--border);' });
-  card.appendChild(h('h2', { className: 'text-sm font-semibold mb-3' }, ['成绩图表']));
+
+  // Header row with title + back button
+  const headerRow = h('div', { className: 'flex items-center justify-between mb-3' });
+  const titleText = focusTarget
+    ? (focusTarget.type === 'student'
+      ? `${students.find(s => s.id === (focusTarget as { type: 'student'; id: string }).id)?.name ?? ''} 的成绩详情`
+      : `${SUBJECTS.find(s => s.key === (focusTarget as { type: 'subject'; key: string }).key)?.label ?? ''} 科目详情`)
+    : '成绩图表';
+  headerRow.appendChild(h('h2', { className: 'text-sm font-semibold' }, [titleText]));
+
+  if (focusTarget) {
+    headerRow.appendChild(h('button', {
+      className: 'px-3 py-1 text-xs rounded-lg cursor-pointer',
+      style: 'background: var(--bg); border: 1px solid var(--border); color: var(--fg);',
+      onClick: () => { focusTarget = null; render(); },
+    }, ['返回总览']));
+  }
+  card.appendChild(headerRow);
 
   // Tab buttons
   const tabRow = h('div', { className: 'flex gap-2 mb-4 flex-wrap' });
-  const tabs = [
-    { id: 'compare', label: '各科均分' },
-    { id: 'rank', label: '总分排名' },
-    { id: 'dist', label: '分数段分布' },
-    { id: 'radar', label: '能力雷达' },
-  ];
-  let activeTab = 'compare';
+  const tabs = getTabsForFocus();
+  let activeTab = tabs[0]?.id ?? 'compare';
 
   const chartWrap = h('div', { style: 'position: relative; height: 340px;' });
   const canvas = h('canvas', { id: 'main-chart' }) as HTMLCanvasElement;
@@ -425,136 +455,19 @@ function renderCharts(): HTMLElement | null {
 
   function drawChart(tabId: string): void {
     destroyCharts();
-
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
     const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     const gridColor = isDark ? 'rgba(148,163,184,0.15)' : 'rgba(0,0,0,0.06)';
     const textColor = isDark ? '#94a3b8' : '#64748b';
-
     const stats = calcStats();
-    if (!stats) return;
 
-    if (tabId === 'compare') {
-      chartA = new Chart(ctx, {
-        type: 'bar',
-        data: {
-          labels: SUBJECTS.map(s => s.label),
-          datasets: [{
-            label: '班级均分',
-            data: SUBJECTS.map(sub => stats.subjectAvgs[sub.key]),
-            backgroundColor: SUBJECTS.map((_, i) => [
-              'rgba(59,130,246,0.7)', 'rgba(34,197,94,0.7)', 'rgba(245,158,11,0.7)',
-              'rgba(168,85,247,0.7)', 'rgba(236,72,153,0.7)', 'rgba(20,184,166,0.7)',
-            ][i]),
-            borderRadius: 4,
-          }, {
-            label: '满分',
-            data: SUBJECTS.map(s => s.full),
-            backgroundColor: 'rgba(148,163,184,0.15)',
-            borderRadius: 4,
-          }],
-        },
-        options: {
-          responsive: true, maintainAspectRatio: false,
-          plugins: { legend: { position: 'top', labels: { color: textColor, usePointStyle: true, padding: 12 } } },
-          scales: {
-            x: { ticks: { color: textColor }, grid: { display: false } },
-            y: { ticks: { color: textColor }, grid: { color: gridColor }, beginAtZero: true },
-          },
-        },
-      });
-    } else if (tabId === 'rank') {
-      const ranked = [...students].map(s => ({ name: s.name, total: getTotal(s) })).sort((a, b) => b.total - a.total);
-      chartA = new Chart(ctx, {
-        type: 'bar',
-        data: {
-          labels: ranked.map(r => r.name),
-          datasets: [{
-            label: '总分',
-            data: ranked.map(r => r.total),
-            backgroundColor: ranked.map((_, i) => {
-              if (i === 0) return 'rgba(245,158,11,0.8)'; // gold
-              if (i === 1) return 'rgba(148,163,184,0.7)'; // silver
-              if (i === 2) return 'rgba(180,130,80,0.6)'; // bronze
-              return 'rgba(59,130,246,0.5)';
-            }),
-            borderRadius: 4,
-          }],
-        },
-        options: {
-          indexAxis: 'y',
-          responsive: true, maintainAspectRatio: false,
-          plugins: { legend: { display: false } },
-          scales: {
-            x: { ticks: { color: textColor }, grid: { color: gridColor }, beginAtZero: true, max: TOTAL_FULL },
-            y: { ticks: { color: textColor }, grid: { display: false } },
-          },
-        },
-      });
-    } else if (tabId === 'dist') {
-      const ranges = ['< 360', '360-449', '450-539', '540-629', '630-710', '710+'];
-      const counts = ranges.map(() => 0);
-      for (const s of students) {
-        const t = getTotal(s);
-        if (t < 360) counts[0]++;
-        else if (t < 450) counts[1]++;
-        else if (t < 540) counts[2]++;
-        else if (t < 630) counts[3]++;
-        else if (t < 710) counts[4]++;
-        else counts[5]++;
-      }
-      chartA = new Chart(ctx, {
-        type: 'bar',
-        data: {
-          labels: ranges,
-          datasets: [{
-            label: '人数',
-            data: counts,
-            backgroundColor: [
-              'rgba(239,68,68,0.7)', 'rgba(245,158,11,0.7)', 'rgba(234,179,8,0.7)',
-              'rgba(59,130,246,0.7)', 'rgba(34,197,94,0.7)', 'rgba(168,85,247,0.7)',
-            ],
-            borderRadius: 6,
-          }],
-        },
-        options: {
-          responsive: true, maintainAspectRatio: false,
-          plugins: { legend: { display: false } },
-          scales: {
-            x: { ticks: { color: textColor }, grid: { display: false } },
-            y: { ticks: { color: textColor, stepSize: 1 }, grid: { color: gridColor }, beginAtZero: true },
-          },
-        },
-      });
-    } else if (tabId === 'radar') {
-      chartA = new Chart(ctx, {
-        type: 'radar',
-        data: {
-          labels: SUBJECTS.map(s => s.label),
-          datasets: [{
-            label: '班级得分率(%)',
-            data: SUBJECTS.map(sub => Math.round(stats.subjectAvgs[sub.key] / (SUBJECTS.find(s => s.key === sub.key)?.full ?? 1) * 1000) / 10),
-            backgroundColor: 'rgba(59,130,246,0.15)',
-            borderColor: 'rgba(59,130,246,0.8)',
-            pointBackgroundColor: 'rgba(59,130,246,1)',
-            borderWidth: 2,
-          }],
-        },
-        options: {
-          responsive: true, maintainAspectRatio: false,
-          plugins: { legend: { labels: { color: textColor } } },
-          scales: {
-            r: {
-              min: 0, max: 100,
-              ticks: { color: textColor, backdropColor: 'transparent', stepSize: 20 },
-              grid: { color: gridColor },
-              pointLabels: { color: textColor, font: { size: 12 } },
-            },
-          },
-        },
-      });
+    if (focusTarget?.type === 'student') {
+      drawStudentChart(ctx, tabId, focusTarget.id, stats, gridColor, textColor);
+    } else if (focusTarget?.type === 'subject') {
+      drawSubjectChart(ctx, tabId, focusTarget.key, stats, gridColor, textColor);
+    } else {
+      drawClassChart(ctx, tabId, stats, gridColor, textColor);
     }
   }
 
@@ -580,6 +493,328 @@ function renderCharts(): HTMLElement | null {
   setTimeout(() => drawChart(activeTab), 50);
 
   return card;
+}
+
+function getTabsForFocus(): { id: string; label: string }[] {
+  if (focusTarget?.type === 'student') {
+    return [
+      { id: 'stu-scores', label: '各科成绩' },
+      { id: 'stu-radar', label: '能力雷达' },
+      { id: 'stu-rank', label: '总分排名' },
+    ];
+  }
+  if (focusTarget?.type === 'subject') {
+    return [
+      { id: 'sub-rank', label: '成绩排名' },
+      { id: 'sub-dist', label: '分数段分布' },
+      { id: 'sub-compare', label: '均分对比' },
+    ];
+  }
+  return [
+    { id: 'compare', label: '各科均分' },
+    { id: 'rank', label: '总分排名' },
+    { id: 'dist', label: '分数段分布' },
+    { id: 'radar', label: '能力雷达' },
+  ];
+}
+
+// ---------- Class overview charts ----------
+
+function drawClassChart(ctx: CanvasRenderingContext2D, tabId: string, stats: ClassStats | null, gridColor: string, textColor: string): void {
+  if (!stats) return;
+
+  if (tabId === 'compare') {
+    chartA = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: SUBJECTS.map(s => s.label),
+        datasets: [{
+          label: '班级均分',
+          data: SUBJECTS.map(sub => stats.subjectAvgs[sub.key]),
+          backgroundColor: SUBJECT_COLORS,
+          borderRadius: 4,
+        }, {
+          label: '满分',
+          data: SUBJECTS.map(s => s.full),
+          backgroundColor: 'rgba(148,163,184,0.15)',
+          borderRadius: 4,
+        }],
+      },
+      options: chartBarOpts(gridColor, textColor),
+    });
+  } else if (tabId === 'rank') {
+    const ranked = [...students].map(s => ({ name: s.name, total: getTotal(s) })).sort((a, b) => b.total - a.total);
+    chartA = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: ranked.map(r => r.name),
+        datasets: [{
+          label: '总分',
+          data: ranked.map(r => r.total),
+          backgroundColor: ranked.map((_, i) => {
+            if (i === 0) return 'rgba(245,158,11,0.8)';
+            if (i === 1) return 'rgba(148,163,184,0.7)';
+            if (i === 2) return 'rgba(180,130,80,0.6)';
+            return 'rgba(59,130,246,0.5)';
+          }),
+          borderRadius: 4,
+        }],
+      },
+      options: chartHBarOpts(gridColor, textColor, TOTAL_FULL),
+    });
+  } else if (tabId === 'dist') {
+    drawTotalDistChart(ctx, gridColor, textColor);
+  } else if (tabId === 'radar') {
+    chartA = new Chart(ctx, {
+      type: 'radar',
+      data: {
+        labels: SUBJECTS.map(s => s.label),
+        datasets: [{
+          label: '班级得分率(%)',
+          data: SUBJECTS.map(sub => Math.round(stats.subjectAvgs[sub.key] / (SUBJECTS.find(s => s.key === sub.key)?.full ?? 1) * 1000) / 10),
+          backgroundColor: 'rgba(59,130,246,0.15)',
+          borderColor: 'rgba(59,130,246,0.8)',
+          pointBackgroundColor: 'rgba(59,130,246,1)',
+          borderWidth: 2,
+        }],
+      },
+      options: chartRadarOpts(gridColor, textColor),
+    });
+  }
+}
+
+// ---------- Student-focused charts ----------
+
+function drawStudentChart(ctx: CanvasRenderingContext2D, tabId: string, studentId: string, stats: ClassStats | null, gridColor: string, textColor: string): void {
+  const stu = students.find(s => s.id === studentId);
+  if (!stu) return;
+
+  if (tabId === 'stu-scores') {
+    chartA = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: SUBJECTS.map(s => s.label),
+        datasets: [{
+          label: `${stu.name}`,
+          data: SUBJECTS.map(sub => stu[sub.key]),
+          backgroundColor: SUBJECT_COLORS,
+          borderRadius: 4,
+        }, ...(stats ? [{
+          label: '班级均分',
+          data: SUBJECTS.map(sub => stats.subjectAvgs[sub.key]),
+          backgroundColor: 'rgba(148,163,184,0.25)',
+          borderRadius: 4,
+        }] : [])],
+      },
+      options: chartBarOpts(gridColor, textColor),
+    });
+  } else if (tabId === 'stu-radar') {
+    const stuRates = SUBJECTS.map(sub => Math.round(stu[sub.key] / sub.full * 1000) / 10);
+    const classRates = stats
+      ? SUBJECTS.map(sub => Math.round(stats.subjectAvgs[sub.key] / sub.full * 1000) / 10)
+      : SUBJECTS.map(() => 0);
+
+    chartA = new Chart(ctx, {
+      type: 'radar',
+      data: {
+        labels: SUBJECTS.map(s => s.label),
+        datasets: [{
+          label: `${stu.name} 得分率(%)`,
+          data: stuRates,
+          backgroundColor: 'rgba(59,130,246,0.15)',
+          borderColor: 'rgba(59,130,246,0.8)',
+          pointBackgroundColor: 'rgba(59,130,246,1)',
+          borderWidth: 2,
+        }, {
+          label: '班级平均得分率(%)',
+          data: classRates,
+          backgroundColor: 'rgba(245,158,11,0.1)',
+          borderColor: 'rgba(245,158,11,0.7)',
+          pointBackgroundColor: 'rgba(245,158,11,1)',
+          borderWidth: 2,
+        }],
+      },
+      options: chartRadarOpts(gridColor, textColor),
+    });
+  } else if (tabId === 'stu-rank') {
+    const ranked = [...students].map(s => ({ name: s.name, total: getTotal(s), id: s.id })).sort((a, b) => b.total - a.total);
+    chartA = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: ranked.map(r => r.name),
+        datasets: [{
+          label: '总分',
+          data: ranked.map(r => r.total),
+          backgroundColor: ranked.map(r => r.id === studentId ? 'rgba(59,130,246,0.9)' : 'rgba(148,163,184,0.3)'),
+          borderRadius: 4,
+        }],
+      },
+      options: chartHBarOpts(gridColor, textColor, TOTAL_FULL),
+    });
+  }
+}
+
+// ---------- Subject-focused charts ----------
+
+function drawSubjectChart(ctx: CanvasRenderingContext2D, tabId: string, subjectKey: string, stats: ClassStats | null, gridColor: string, textColor: string): void {
+  const sub = SUBJECTS.find(s => s.key === subjectKey);
+  if (!sub) return;
+
+  if (tabId === 'sub-rank') {
+    const sorted = [...students].map(s => ({ name: s.name, score: s[sub.key] })).sort((a, b) => b.score - a.score);
+    chartA = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: sorted.map(r => r.name),
+        datasets: [{
+          label: `${sub.label}成绩`,
+          data: sorted.map(r => r.score),
+          backgroundColor: sorted.map((_, i) => {
+            if (i === 0) return 'rgba(245,158,11,0.8)';
+            if (i === 1) return 'rgba(148,163,184,0.7)';
+            if (i === 2) return 'rgba(180,130,80,0.6)';
+            return 'rgba(59,130,246,0.5)';
+          }),
+          borderRadius: 4,
+        }],
+      },
+      options: chartHBarOpts(gridColor, textColor, sub.full),
+    });
+  } else if (tabId === 'sub-dist') {
+    // Subject-specific distribution
+    const passLine = sub.full * PASS_LINE / 100;
+    const excellentLine = sub.full * EXCELLENT_LINE / 100;
+    const step = sub.full / 5;
+    const ranges: string[] = [];
+    const counts: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const lo = Math.round(step * i);
+      const hi = i < 4 ? Math.round(step * (i + 1)) : sub.full;
+      ranges.push(i < 4 ? `${lo}-${hi}` : `${lo}+`);
+      counts.push(0);
+    }
+    for (const s of students) {
+      const sc = s[sub.key];
+      const idx = Math.min(Math.floor(sc / step), 4);
+      counts[idx]++;
+    }
+    chartA = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: ranges,
+        datasets: [{
+          label: '人数',
+          data: counts,
+          backgroundColor: [
+            'rgba(239,68,68,0.7)', 'rgba(245,158,11,0.7)', 'rgba(59,130,246,0.7)',
+            'rgba(34,197,94,0.7)', 'rgba(168,85,247,0.7)',
+          ],
+          borderRadius: 6,
+        }],
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: textColor }, grid: { display: false } },
+          y: { ticks: { color: textColor, stepSize: 1 }, grid: { color: gridColor }, beginAtZero: true },
+        },
+      },
+    });
+  } else if (tabId === 'sub-compare') {
+    // This subject vs other subjects (score rate %)
+    const subRate = stats ? Math.round(stats.subjectAvgs[subjectKey] / sub.full * 1000) / 10 : 0;
+    chartA = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: SUBJECTS.map(s => s.label),
+        datasets: [{
+          label: '得分率(%)',
+          data: SUBJECTS.map(s => stats ? Math.round(stats.subjectAvgs[s.key] / s.full * 1000) / 10 : 0),
+          backgroundColor: SUBJECTS.map(s => s.key === subjectKey ? 'rgba(59,130,246,0.9)' : 'rgba(148,163,184,0.3)'),
+          borderRadius: 4,
+        }],
+      },
+      options: chartBarOpts(gridColor, textColor),
+    });
+  }
+}
+
+// ---------- Chart option helpers ----------
+
+function chartBarOpts(gridColor: string, textColor: string): Record<string, unknown> {
+  return {
+    responsive: true, maintainAspectRatio: false,
+    plugins: { legend: { position: 'top', labels: { color: textColor, usePointStyle: true, padding: 12 } } },
+    scales: {
+      x: { ticks: { color: textColor }, grid: { display: false } },
+      y: { ticks: { color: textColor }, grid: { color: gridColor }, beginAtZero: true },
+    },
+  };
+}
+
+function chartHBarOpts(gridColor: string, textColor: string, maxX: number): Record<string, unknown> {
+  return {
+    indexAxis: 'y',
+    responsive: true, maintainAspectRatio: false,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { ticks: { color: textColor }, grid: { color: gridColor }, beginAtZero: true, max: maxX },
+      y: { ticks: { color: textColor }, grid: { display: false } },
+    },
+  };
+}
+
+function chartRadarOpts(gridColor: string, textColor: string): Record<string, unknown> {
+  return {
+    responsive: true, maintainAspectRatio: false,
+    plugins: { legend: { labels: { color: textColor } } },
+    scales: {
+      r: {
+        min: 0, max: 100,
+        ticks: { color: textColor, backdropColor: 'transparent', stepSize: 20 },
+        grid: { color: gridColor },
+        pointLabels: { color: textColor, font: { size: 12 } },
+      },
+    },
+  };
+}
+
+function drawTotalDistChart(ctx: CanvasRenderingContext2D, gridColor: string, textColor: string): void {
+  const ranges = ['< 360', '360-449', '450-539', '540-629', '630-710', '710+'];
+  const counts = ranges.map(() => 0);
+  for (const s of students) {
+    const t = getTotal(s);
+    if (t < 360) counts[0]++;
+    else if (t < 450) counts[1]++;
+    else if (t < 540) counts[2]++;
+    else if (t < 630) counts[3]++;
+    else if (t < 710) counts[4]++;
+    else counts[5]++;
+  }
+  chartA = new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: ranges,
+      datasets: [{
+        label: '人数',
+        data: counts,
+        backgroundColor: [
+          'rgba(239,68,68,0.7)', 'rgba(245,158,11,0.7)', 'rgba(234,179,8,0.7)',
+          'rgba(59,130,246,0.7)', 'rgba(34,197,94,0.7)', 'rgba(168,85,247,0.7)',
+        ],
+        borderRadius: 6,
+      }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: textColor }, grid: { display: false } },
+        y: { ticks: { color: textColor, stepSize: 1 }, grid: { color: gridColor }, beginAtZero: true },
+      },
+    },
+  });
 }
 
 function destroyCharts(): void {
@@ -633,6 +868,7 @@ function handleDelete(id: string): void {
   students = students.filter(s => s.id !== id);
   saveStudents(students);
   if (editingId === id) editingId = null;
+  if (focusTarget?.type === 'student' && focusTarget.id === id) focusTarget = null;
   render();
 }
 
@@ -641,6 +877,7 @@ function handleClearAll(): void {
   students = [];
   saveStudents(students);
   editingId = null;
+  focusTarget = null;
   render();
 }
 
