@@ -5,38 +5,41 @@ import Chart from 'chart.js/auto';
 interface Student {
   id: string;
   name: string;
-  listening: number;
-  reading: number;
-  writing: number;
-  speaking: number;
+  chinese: number;
+  math: number;
+  english: number;
+  physics: number;
+  chemistry: number;
+  biology: number;
 }
 
 interface ClassStats {
   totalStudents: number;
   avgTotal: number;
-  avgListening: number;
-  avgReading: number;
-  avgWriting: number;
-  avgSpeaking: number;
-  highestTotal: { name: string; score: number };
-  lowestTotal: { name: string; score: number };
+  maxTotal: { name: string; score: number };
+  minTotal: { name: string; score: number };
   passRate: number;
   excellentRate: number;
+  subjectAvgs: Record<string, number>;
 }
 
 // ==================== Constants ====================
 
-const STORAGE_KEY = 'english-grades-data';
+const STORAGE_KEY = 'class-grades-data';
 const PASS_LINE = 60;
-const EXCELLENT_LINE = 90;
-const MAX_SCORE = 100;
+const EXCELLENT_LINE = 85;
+const TOTAL_PASS_LINE = 360; // 6科*60
 
-const SUBJECTS: { key: keyof Pick<Student, 'listening' | 'reading' | 'writing' | 'speaking'>; label: string }[] = [
-  { key: 'listening', label: '听力' },
-  { key: 'reading', label: '阅读' },
-  { key: 'writing', label: '写作' },
-  { key: 'speaking', label: '口语' },
+const SUBJECTS: { key: keyof Omit<Student, 'id' | 'name'>; label: string; full: number }[] = [
+  { key: 'chinese', label: '语文', full: 150 },
+  { key: 'math', label: '数学', full: 150 },
+  { key: 'english', label: '英语', full: 150 },
+  { key: 'physics', label: '物理', full: 100 },
+  { key: 'chemistry', label: '化学', full: 100 },
+  { key: 'biology', label: '生物', full: 100 },
 ];
+
+const TOTAL_FULL = SUBJECTS.reduce((s, sub) => s + sub.full, 0); // 750
 
 // ==================== Data Layer ====================
 
@@ -49,96 +52,98 @@ function loadStudents(): Student[] {
   }
 }
 
-function saveStudents(students: Student[]): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(students));
+function saveStudents(data: Student[]): void {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
 }
 
-function generateId(): string {
+function genId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
 function getTotal(s: Student): number {
-  return s.listening + s.reading + s.writing + s.speaking;
+  return SUBJECTS.reduce((sum, sub) => sum + s[sub.key], 0);
 }
 
-function clampScore(v: number): number {
-  return Math.max(0, Math.min(MAX_SCORE, Math.round(v)));
+function clampScore(v: number, max: number): number {
+  return Math.max(0, Math.min(max, Math.round(v)));
 }
 
 // ==================== State ====================
 
 let students: Student[] = loadStudents();
 let editingId: string | null = null;
-let sortField: keyof Student | 'total' = 'name';
-let sortAsc = true;
-let barChart: Chart | null = null;
-let distChart: Chart | null = null;
-let radarChart: Chart | null = null;
+let sortField: string = 'total';
+let sortAsc = false; // default descending for scores
+
+// Chart instances
+let chartA: Chart | null = null;
+let chartB: Chart | null = null;
 
 // ==================== Stats ====================
 
 function calcStats(): ClassStats | null {
   if (students.length === 0) return null;
-
   const totals = students.map(getTotal);
   const sum = (arr: number[]) => arr.reduce((a, b) => a + b, 0);
-
   const avgTotal = sum(totals) / students.length;
+
   const maxIdx = totals.indexOf(Math.max(...totals));
   const minIdx = totals.indexOf(Math.min(...totals));
-  const passCount = totals.filter(t => t / 4 >= PASS_LINE).length;
-  const excellentCount = totals.filter(t => t / 4 >= EXCELLENT_LINE).length;
+
+  const passCount = totals.filter(t => t >= TOTAL_PASS_LINE).length;
+  const excellentCount = totals.filter(t => t / TOTAL_FULL * 100 >= EXCELLENT_LINE).length;
+
+  const subjectAvgs: Record<string, number> = {};
+  for (const sub of SUBJECTS) {
+    subjectAvgs[sub.key] = Math.round((sum(students.map(s => s[sub.key])) / students.length) * 10) / 10;
+  }
 
   return {
     totalStudents: students.length,
     avgTotal: Math.round(avgTotal * 10) / 10,
-    avgListening: Math.round((sum(students.map(s => s.listening)) / students.length) * 10) / 10,
-    avgReading: Math.round((sum(students.map(s => s.reading)) / students.length) * 10) / 10,
-    avgWriting: Math.round((sum(students.map(s => s.writing)) / students.length) * 10) / 10,
-    avgSpeaking: Math.round((sum(students.map(s => s.speaking)) / students.length) * 10) / 10,
-    highestTotal: { name: students[maxIdx].name, score: totals[maxIdx] },
-    lowestTotal: { name: students[minIdx].name, score: totals[minIdx] },
+    maxTotal: { name: students[maxIdx].name, score: totals[maxIdx] },
+    minTotal: { name: students[minIdx].name, score: totals[minIdx] },
     passRate: Math.round((passCount / students.length) * 1000) / 10,
     excellentRate: Math.round((excellentCount / students.length) * 1000) / 10,
+    subjectAvgs,
   };
 }
 
-// ==================== Sorting ====================
+// ==================== Sorting & Ranking ====================
 
-function getSortedStudents(): Student[] {
-  const sorted = [...students];
-  sorted.sort((a, b) => {
-    let va: number | string;
-    let vb: number | string;
-    if (sortField === 'total') {
-      va = getTotal(a);
-      vb = getTotal(b);
-    } else {
-      va = a[sortField];
-      vb = b[sortField];
+function getRankedStudents(): (Student & { total: number; rank: number })[] {
+  const withTotal = students.map(s => ({ ...s, total: getTotal(s), rank: 0 }));
+  withTotal.sort((a, b) => b.total - a.total);
+  let rank = 1;
+  for (let i = 0; i < withTotal.length; i++) {
+    if (i > 0 && withTotal[i].total < withTotal[i - 1].total) {
+      rank = i + 1;
     }
-    if (typeof va === 'string' && typeof vb === 'string') {
-      return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
-    }
+    withTotal[i].rank = rank;
+  }
+  // Apply user sort
+  withTotal.sort((a, b) => {
+    let va: number | string = a.total;
+    let vb: number | string = b.total;
+    if (sortField === 'name') { va = a.name; vb = b.name; }
+    else if (sortField !== 'total' && sortField in a) { va = a[sortField as keyof Student] as number; vb = b[sortField as keyof Student] as number; }
+    if (typeof va === 'string' && typeof vb === 'string') return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
     return sortAsc ? (va as number) - (vb as number) : (vb as number) - (va as number);
   });
-  return sorted;
+  return withTotal;
 }
 
 // ==================== Render Helpers ====================
 
-type Attrs = Record<string, string | (() => void) | ((e: Event) => void)>;
+type AttrVal = string | ((e: Event) => void);
 
-function el(tag: string, attrs: Attrs = {}, children: (string | HTMLElement)[] = []): HTMLElement {
+function h(tag: string, attrs: Record<string, AttrVal> = {}, children: (string | HTMLElement)[] = []): HTMLElement {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'className') {
-      e.className = v as string;
-    } else if (k.startsWith('on') && typeof v === 'function') {
-      e.addEventListener(k.slice(2).toLowerCase(), v as EventListener);
-    } else {
-      e.setAttribute(k, v as string);
-    }
+    if (k === 'className') e.className = v as string;
+    else if (k === 'style') e.setAttribute('style', v as string);
+    else if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2).toLowerCase(), v);
+    else e.setAttribute(k, v as string);
   }
   for (const c of children) {
     if (typeof c === 'string') e.appendChild(document.createTextNode(c));
@@ -147,28 +152,29 @@ function el(tag: string, attrs: Attrs = {}, children: (string | HTMLElement)[] =
   return e;
 }
 
-function getScoreClass(score: number): string {
-  if (score >= EXCELLENT_LINE) return 'color: var(--success); font-weight: 600;';
-  if (score < PASS_LINE) return 'color: var(--danger); font-weight: 600;';
+function scoreStyle(score: number, full: number): string {
+  const pct = score / full * 100;
+  if (pct >= EXCELLENT_LINE) return 'color: var(--success); font-weight: 600;';
+  if (pct < PASS_LINE) return 'color: var(--danger); font-weight: 600;';
   return '';
 }
 
 // ==================== Render: Header ====================
 
 function renderHeader(): HTMLElement {
-  return el('div', { className: 'flex items-center justify-between mb-6' }, [
-    el('h1', { className: 'text-2xl font-bold tracking-tight' }, ['学生成绩管理']),
-    el('div', { className: 'flex gap-2' }, [
-      el('button', {
-        className: 'px-3 py-1.5 text-sm rounded-lg border transition-colors cursor-pointer',
-        style: 'border-color: var(--border); background: var(--card); color: var(--fg);',
+  return h('div', { className: 'flex items-center justify-between mb-5' }, [
+    h('h1', { className: 'text-xl font-bold tracking-tight' }, ['班级成绩管理']),
+    h('div', { className: 'flex gap-2' }, [
+      h('button', {
+        className: 'px-3 py-1.5 text-xs rounded-lg cursor-pointer transition-colors',
+        style: 'border: 1px solid var(--border); background: var(--card); color: var(--fg);',
         onClick: handleExport,
-      }, ['导出数据']),
-      el('button', {
-        className: 'px-3 py-1.5 text-sm rounded-lg border transition-colors cursor-pointer',
-        style: 'border-color: var(--border); background: var(--card); color: var(--fg);',
+      }, ['导出']),
+      h('button', {
+        className: 'px-3 py-1.5 text-xs rounded-lg cursor-pointer transition-colors',
+        style: 'border: 1px solid var(--border); background: var(--card); color: var(--fg);',
         onClick: handleImport,
-      }, ['导入数据']),
+      }, ['导入']),
     ]),
   ]);
 }
@@ -176,73 +182,63 @@ function renderHeader(): HTMLElement {
 // ==================== Render: Form ====================
 
 function renderForm(): HTMLElement {
-  const isEditing = editingId !== null;
-  const current = isEditing ? students.find(s => s.id === editingId) : null;
+  const isEdit = editingId !== null;
+  const cur = isEdit ? students.find(s => s.id === editingId) : null;
 
-  const card = el('div', {
-    className: 'rounded-xl p-5 mb-6',
-    style: 'background: var(--card); border: 1px solid var(--border);',
-  });
+  const card = h('div', { className: 'rounded-xl p-4 mb-5', style: 'background: var(--card); border: 1px solid var(--border);' });
+  card.appendChild(h('h2', { className: 'text-sm font-semibold mb-3' }, [isEdit ? '编辑成绩' : '录入成绩']));
 
-  const title = el('h2', { className: 'text-base font-semibold mb-4' }, [
-    isEditing ? '编辑学生成绩' : '添加学生成绩',
-  ]);
-  card.appendChild(title);
+  const grid = h('div', { className: 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3 mb-3' });
 
-  const grid = el('div', { className: 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 mb-4' });
-
-  // Name input
-  const nameWrap = el('div', {}, [
-    el('label', { className: 'block text-xs mb-1', style: 'color: var(--muted);' }, ['姓名']),
-    el('input', {
-      type: 'text',
-      id: 'input-name',
-      className: 'w-full px-3 py-2 rounded-lg text-sm outline-none transition-colors',
-      style: 'background: var(--bg); border: 1px solid var(--border); color: var(--fg);',
-      placeholder: '学生姓名',
-      value: current?.name ?? '',
-    }),
-  ]);
-  grid.appendChild(nameWrap);
-
-  // Score inputs
-  for (const sub of SUBJECTS) {
-    const wrap = el('div', {}, [
-      el('label', { className: 'block text-xs mb-1', style: 'color: var(--muted);' }, [sub.label]),
-      el('input', {
-        type: 'number',
-        id: `input-${sub.key}`,
-        className: 'w-full px-3 py-2 rounded-lg text-sm outline-none transition-colors',
+  // Name
+  grid.appendChild(
+    h('div', {}, [
+      h('label', { className: 'block text-xs mb-1', style: 'color: var(--muted);' }, ['姓名']),
+      h('input', {
+        type: 'text', id: 'inp-name',
+        className: 'w-full px-2.5 py-1.5 rounded-lg text-sm outline-none',
         style: 'background: var(--bg); border: 1px solid var(--border); color: var(--fg);',
-        placeholder: '0-100',
-        min: '0',
-        max: '100',
-        value: current ? String(current[sub.key]) : '',
+        placeholder: '学生姓名',
+        value: cur?.name ?? '',
       }),
-    ]);
-    grid.appendChild(wrap);
+    ])
+  );
+
+  // Subjects
+  for (const sub of SUBJECTS) {
+    grid.appendChild(
+      h('div', {}, [
+        h('label', { className: 'block text-xs mb-1', style: 'color: var(--muted);' }, [`${sub.label}(${sub.full})`]),
+        h('input', {
+          type: 'number', id: `inp-${sub.key}`,
+          className: 'w-full px-2.5 py-1.5 rounded-lg text-sm outline-none',
+          style: 'background: var(--bg); border: 1px solid var(--border); color: var(--fg);',
+          placeholder: `0-${sub.full}`, min: '0', max: String(sub.full),
+          value: cur ? String(cur[sub.key]) : '',
+        }),
+      ])
+    );
   }
 
   card.appendChild(grid);
 
-  // Buttons
-  const btnRow = el('div', { className: 'flex gap-2' });
-  const submitBtn = el('button', {
-    className: 'px-4 py-2 text-sm rounded-lg text-white cursor-pointer transition-opacity',
-    style: 'background: var(--accent);',
-    onClick: handleSubmit,
-  }, [isEditing ? '保存修改' : '添加学生']);
-  btnRow.appendChild(submitBtn);
-
-  if (isEditing) {
-    const cancelBtn = el('button', {
-      className: 'px-4 py-2 text-sm rounded-lg cursor-pointer transition-colors',
-      style: 'background: var(--bg); border: 1px solid var(--border); color: var(--fg);',
-      onClick: handleCancelEdit,
-    }, ['取消']);
-    btnRow.appendChild(cancelBtn);
+  const btnRow = h('div', { className: 'flex gap-2' });
+  btnRow.appendChild(
+    h('button', {
+      className: 'px-4 py-1.5 text-sm rounded-lg text-white cursor-pointer',
+      style: 'background: var(--accent);',
+      onClick: handleSubmit,
+    }, [isEdit ? '保存' : '录入'])
+  );
+  if (isEdit) {
+    btnRow.appendChild(
+      h('button', {
+        className: 'px-4 py-1.5 text-sm rounded-lg cursor-pointer',
+        style: 'background: var(--bg); border: 1px solid var(--border); color: var(--fg);',
+        onClick: handleCancelEdit,
+      }, ['取消'])
+    );
   }
-
   card.appendChild(btnRow);
   return card;
 }
@@ -250,36 +246,28 @@ function renderForm(): HTMLElement {
 // ==================== Render: Stats ====================
 
 function renderStats(stats: ClassStats): HTMLElement {
-  const card = el('div', {
-    className: 'rounded-xl p-5 mb-6',
-    style: 'background: var(--card); border: 1px solid var(--border);',
-  });
+  const card = h('div', { className: 'rounded-xl p-4 mb-5', style: 'background: var(--card); border: 1px solid var(--border);' });
+  card.appendChild(h('h2', { className: 'text-sm font-semibold mb-3' }, ['班级概况']));
 
-  card.appendChild(el('h2', { className: 'text-base font-semibold mb-4' }, ['班级概况']));
-
-  const grid = el('div', { className: 'grid grid-cols-2 sm:grid-cols-4 gap-4' });
+  const grid = h('div', { className: 'grid grid-cols-2 sm:grid-cols-4 gap-3' });
 
   const items: { label: string; value: string; sub?: string }[] = [
-    { label: '人数', value: String(stats.totalStudents) },
-    { label: '平均总分', value: String(stats.avgTotal), sub: `满分 400` },
-    { label: '及格率', value: `${stats.passRate}%`, sub: `>= ${PASS_LINE} 分` },
-    { label: '优秀率', value: `${stats.excellentRate}%`, sub: `>= ${EXCELLENT_LINE} 分` },
-    { label: '最高总分', value: String(stats.highestTotal.score), sub: stats.highestTotal.name },
-    { label: '最低总分', value: String(stats.lowestTotal.score), sub: stats.lowestTotal.name },
-    { label: '均分-听力', value: String(stats.avgListening) },
-    { label: '均分-阅读', value: String(stats.avgReading) },
+    { label: '总人数', value: String(stats.totalStudents) },
+    { label: '平均总分', value: String(stats.avgTotal), sub: `满分 ${TOTAL_FULL}` },
+    { label: '及格率', value: `${stats.passRate}%`, sub: `总分 >= ${TOTAL_PASS_LINE}` },
+    { label: '优秀率', value: `${stats.excellentRate}%`, sub: `总分率 >= ${EXCELLENT_LINE}%` },
+    { label: '最高分', value: String(stats.maxTotal.score), sub: stats.maxTotal.name },
+    { label: '最低分', value: String(stats.minTotal.score), sub: stats.minTotal.name },
   ];
 
   for (const item of items) {
-    const cell = el('div', {
-      className: 'rounded-lg p-3',
-      style: 'background: var(--bg);',
-    }, [
-      el('div', { className: 'text-xs mb-1', style: 'color: var(--muted);' }, [item.label]),
-      el('div', { className: 'text-lg font-bold' }, [item.value]),
-      ...(item.sub ? [el('div', { className: 'text-xs', style: 'color: var(--muted);' }, [item.sub])] : []),
-    ]);
-    grid.appendChild(cell);
+    grid.appendChild(
+      h('div', { className: 'rounded-lg p-3', style: 'background: var(--bg);' }, [
+        h('div', { className: 'text-xs mb-0.5', style: 'color: var(--muted);' }, [item.label]),
+        h('div', { className: 'text-lg font-bold' }, [item.value]),
+        ...(item.sub ? [h('div', { className: 'text-xs', style: 'color: var(--muted);' }, [item.sub])] : []),
+      ])
+    );
   }
 
   card.appendChild(grid);
@@ -289,143 +277,104 @@ function renderStats(stats: ClassStats): HTMLElement {
 // ==================== Render: Table ====================
 
 function renderTable(): HTMLElement {
-  const card = el('div', {
-    className: 'rounded-xl mb-6 overflow-hidden',
-    style: 'background: var(--card); border: 1px solid var(--border);',
-  });
+  const card = h('div', { className: 'rounded-xl mb-5 overflow-hidden', style: 'background: var(--card); border: 1px solid var(--border);' });
 
-  const header = el('div', {
-    className: 'flex items-center justify-between p-5',
-  }, [
-    el('h2', { className: 'text-base font-semibold' }, ['成绩列表']),
+  const header = h('div', { className: 'flex items-center justify-between p-4' }, [
+    h('h2', { className: 'text-sm font-semibold' }, ['成绩总表']),
     students.length > 0
-      ? el('button', {
-          className: 'px-3 py-1.5 text-xs rounded-lg cursor-pointer transition-colors',
+      ? h('button', {
+          className: 'px-2.5 py-1 text-xs rounded-lg cursor-pointer',
           style: 'background: var(--bg); border: 1px solid var(--border); color: var(--danger);',
           onClick: handleClearAll,
-        }, ['清空全部'])
-      : el('span'),
+        }, ['清空'])
+      : h('span'),
   ]);
   card.appendChild(header);
 
   if (students.length === 0) {
-    const empty = el('div', {
-      className: 'py-12 text-center text-sm',
-      style: 'color: var(--muted);',
-    }, ['暂无学生数据，请添加学生成绩']);
-    card.appendChild(empty);
+    card.appendChild(h('div', { className: 'py-10 text-center text-sm', style: 'color: var(--muted);' }, ['暂无数据，请录入学生成绩']));
     return card;
   }
 
-  // Table
-  const table = el('div', { className: 'overflow-x-auto' });
-  const tbl = el('table', { className: 'w-full text-sm' });
+  const ranked = getRankedStudents();
 
-  // Thead
-  const thead = el('thead', { style: 'background: var(--bg);' });
-  const tr = el('tr');
+  const wrap = h('div', { className: 'overflow-x-auto' });
+  const tbl = h('table', { className: 'w-full text-sm' });
+  const thead = h('thead', { style: 'background: var(--bg);' });
+  const tr = h('tr');
 
-  const columns: { field: string; label: string; width?: string }[] = [
+  const cols: { field: string; label: string }[] = [
+    { field: 'rank', label: '名次' },
     { field: 'name', label: '姓名' },
-    { field: 'listening', label: '听力', width: '70px' },
-    { field: 'reading', label: '阅读', width: '70px' },
-    { field: 'writing', label: '写作', width: '70px' },
-    { field: 'speaking', label: '口语', width: '70px' },
-    { field: 'total', label: '总分', width: '80px' },
-    { field: 'avg', label: '均分', width: '70px' },
-    { field: 'actions', label: '操作', width: '100px' },
+    ...SUBJECTS.map(sub => ({ field: sub.key, label: sub.label })),
+    { field: 'total', label: '总分' },
+    { field: 'totalRate', label: '总分率' },
+    { field: 'weak', label: '偏科' },
+    { field: 'actions', label: '操作' },
   ];
 
-  for (const col of columns) {
-    const th = el('th', {
-      className: 'px-4 py-3 text-left text-xs font-medium cursor-pointer select-none',
-      style: 'color: var(--muted);' + (col.width ? ` width: ${col.width};` : ''),
-    }, [col.label]);
-
-    if (['name', 'listening', 'reading', 'writing', 'speaking', 'total'].includes(col.field)) {
-      const arrow = sortField === col.field
-        ? (sortAsc ? ' ↑' : ' ↓')
-        : '';
-      th.textContent = col.label + arrow;
+  for (const col of cols) {
+    const sortable = ['name', ...SUBJECTS.map(s => s.key), 'total'].includes(col.field);
+    const arrow = sortable && sortField === col.field ? (sortAsc ? ' ↑' : ' ↓') : '';
+    const th = h('th', {
+      className: `px-3 py-2.5 text-left text-xs font-medium select-none ${sortable ? 'cursor-pointer' : ''}`,
+      style: 'color: var(--muted); white-space: nowrap;',
+    }, [col.label + arrow]);
+    if (sortable) {
       th.addEventListener('click', () => {
-        const field = col.field as keyof Student | 'total';
-        if (sortField === field) {
-          sortAsc = !sortAsc;
-        } else {
-          sortField = field;
-          sortAsc = true;
-        }
+        if (sortField === col.field) sortAsc = !sortAsc;
+        else { sortField = col.field; sortAsc = col.field === 'name'; }
         render();
       });
     }
-
     tr.appendChild(th);
   }
   thead.appendChild(tr);
   tbl.appendChild(thead);
 
-  // Tbody
-  const tbody = el('tbody');
-  const sorted = getSortedStudents();
+  const tbody = h('tbody');
+  for (const s of ranked) {
+    const row = h('tr', { style: 'border-top: 1px solid var(--border);' });
 
-  for (const s of sorted) {
-    const row = el('tr', {
-      className: 'transition-colors',
-      style: 'border-top: 1px solid var(--border);',
-    });
+    // Rank
+    const rankStyle = s.rank <= 3 ? 'color: var(--accent); font-weight: 700;' : '';
+    row.appendChild(h('td', { className: 'px-3 py-2.5', style: rankStyle }, [String(s.rank)]));
 
-    const total = getTotal(s);
-    const avg = Math.round(total / 4 * 10) / 10;
+    // Name
+    row.appendChild(h('td', { className: 'px-3 py-2.5 font-medium' }, [s.name]));
 
-    const nameTd = el('td', { className: 'px-4 py-3 font-medium' }, [s.name]);
-    row.appendChild(nameTd);
-
+    // Subjects
     for (const sub of SUBJECTS) {
-      const td = el('td', {
-        className: 'px-4 py-3',
-        style: getScoreClass(s[sub.key]),
-      }, [String(s[sub.key])]);
-      row.appendChild(td);
+      row.appendChild(h('td', { className: 'px-3 py-2.5', style: scoreStyle(s[sub.key], sub.full) }, [String(s[sub.key])]));
     }
 
-    const totalTd = el('td', {
-      className: 'px-4 py-3 font-semibold',
-      style: getScoreClass(avg),
-    }, [String(total)]);
-    row.appendChild(totalTd);
+    // Total
+    row.appendChild(h('td', { className: 'px-3 py-2.5 font-semibold', style: scoreStyle(s.total, TOTAL_FULL) }, [String(s.total)]));
 
-    const avgTd = el('td', {
-      className: 'px-4 py-3',
-      style: getScoreClass(avg),
-    }, [String(avg)]);
-    row.appendChild(avgTd);
+    // Total rate
+    const totalRate = Math.round(s.total / TOTAL_FULL * 1000) / 10;
+    row.appendChild(h('td', { className: 'px-3 py-2.5', style: scoreStyle(totalRate, 100) }, [`${totalRate}%`]));
+
+    // Weak subject detection (score rate < 60%)
+    const weakSubs = SUBJECTS.filter(sub => s[sub.key] / sub.full * 100 < PASS_LINE).map(sub => sub.label);
+    row.appendChild(
+      h('td', { className: 'px-3 py-2.5 text-xs', style: weakSubs.length ? 'color: var(--danger);' : 'color: var(--muted);' },
+        [weakSubs.length ? weakSubs.join('、') : '—'])
+    );
 
     // Actions
-    const actionsTd = el('td', { className: 'px-4 py-3' });
-    const actionWrap = el('div', { className: 'flex gap-2' });
+    const actTd = h('td', { className: 'px-3 py-2.5' });
+    const actWrap = h('div', { className: 'flex gap-2' });
+    actWrap.appendChild(h('button', { className: 'text-xs cursor-pointer', style: 'color: var(--accent);', onClick: () => handleEdit(s.id) }, ['编辑']));
+    actWrap.appendChild(h('button', { className: 'text-xs cursor-pointer', style: 'color: var(--danger);', onClick: () => handleDelete(s.id) }, ['删除']));
+    actTd.appendChild(actWrap);
+    row.appendChild(actTd);
 
-    const editBtn = el('button', {
-      className: 'text-xs cursor-pointer transition-colors',
-      style: 'color: var(--accent);',
-      onClick: () => handleEdit(s.id),
-    }, ['编辑']);
-    actionWrap.appendChild(editBtn);
-
-    const delBtn = el('button', {
-      className: 'text-xs cursor-pointer transition-colors',
-      style: 'color: var(--danger);',
-      onClick: () => handleDelete(s.id),
-    }, ['删除']);
-    actionWrap.appendChild(delBtn);
-
-    actionsTd.appendChild(actionWrap);
-    row.appendChild(actionsTd);
     tbody.appendChild(row);
   }
-
   tbl.appendChild(tbody);
-  table.appendChild(tbl);
-  card.appendChild(table);
+  wrap.appendChild(tbl);
+  card.appendChild(wrap);
   return card;
 }
 
@@ -434,34 +383,31 @@ function renderTable(): HTMLElement {
 function renderCharts(): HTMLElement | null {
   if (students.length === 0) return null;
 
-  const card = el('div', {
-    className: 'rounded-xl p-5 mb-6',
-    style: 'background: var(--card); border: 1px solid var(--border);',
-  });
+  const card = h('div', { className: 'rounded-xl p-4 mb-5', style: 'background: var(--card); border: 1px solid var(--border);' });
+  card.appendChild(h('h2', { className: 'text-sm font-semibold mb-3' }, ['成绩图表']));
 
-  card.appendChild(el('h2', { className: 'text-base font-semibold mb-4' }, ['成绩图表']));
-
-  // Chart tabs
-  const tabRow = el('div', { className: 'flex gap-2 mb-4' });
+  // Tab buttons
+  const tabRow = h('div', { className: 'flex gap-2 mb-4 flex-wrap' });
   const tabs = [
-    { id: 'bar', label: '各科成绩对比' },
+    { id: 'compare', label: '各科均分' },
+    { id: 'rank', label: '总分排名' },
     { id: 'dist', label: '分数段分布' },
-    { id: 'radar', label: '能力雷达图' },
+    { id: 'radar', label: '能力雷达' },
   ];
-  let activeTab = 'bar';
+  let activeTab = 'compare';
 
-  const chartContainer = el('div', {
-    className: 'relative',
-    style: 'height: 360px;',
-  });
+  const chartWrap = h('div', { style: 'position: relative; height: 340px;' });
+  const canvas = h('canvas', { id: 'main-chart' }) as HTMLCanvasElement;
+  chartWrap.appendChild(canvas);
 
-  const canvas = el('canvas', { id: 'grade-chart' }) as HTMLCanvasElement;
-  chartContainer.appendChild(canvas);
+  function setTabStyle(btn: HTMLElement, active: boolean): void {
+    btn.style.background = active ? 'var(--accent)' : 'var(--bg)';
+    btn.style.color = active ? '#fff' : 'var(--fg)';
+    btn.style.border = active ? 'none' : '1px solid var(--border)';
+  }
 
   function drawChart(tabId: string): void {
-    if (barChart) { barChart.destroy(); barChart = null; }
-    if (distChart) { distChart.destroy(); distChart = null; }
-    if (radarChart) { radarChart.destroy(); radarChart = null; }
+    destroyCharts();
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -470,64 +416,94 @@ function renderCharts(): HTMLElement | null {
     const gridColor = isDark ? 'rgba(148,163,184,0.15)' : 'rgba(0,0,0,0.06)';
     const textColor = isDark ? '#94a3b8' : '#64748b';
 
-    if (tabId === 'bar') {
-      barChart = new Chart(ctx, {
+    const stats = calcStats();
+    if (!stats) return;
+
+    if (tabId === 'compare') {
+      chartA = new Chart(ctx, {
         type: 'bar',
         data: {
-          labels: students.map(s => s.name),
-          datasets: SUBJECTS.map((sub, i) => ({
-            label: sub.label,
-            data: students.map(s => s[sub.key]),
-            backgroundColor: [
-              'rgba(59,130,246,0.7)',
-              'rgba(34,197,94,0.7)',
-              'rgba(245,158,11,0.7)',
-              'rgba(168,85,247,0.7)',
-            ][i],
+          labels: SUBJECTS.map(s => s.label),
+          datasets: [{
+            label: '班级均分',
+            data: SUBJECTS.map(sub => stats.subjectAvgs[sub.key]),
+            backgroundColor: SUBJECTS.map((_, i) => [
+              'rgba(59,130,246,0.7)', 'rgba(34,197,94,0.7)', 'rgba(245,158,11,0.7)',
+              'rgba(168,85,247,0.7)', 'rgba(236,72,153,0.7)', 'rgba(20,184,166,0.7)',
+            ][i]),
             borderRadius: 4,
-          })),
+          }, {
+            label: '满分',
+            data: SUBJECTS.map(s => s.full),
+            backgroundColor: 'rgba(148,163,184,0.15)',
+            borderRadius: 4,
+          }],
         },
         options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: { legend: { position: 'top', labels: { color: textColor, usePointStyle: true, padding: 16 } } },
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { position: 'top', labels: { color: textColor, usePointStyle: true, padding: 12 } } },
           scales: {
             x: { ticks: { color: textColor }, grid: { display: false } },
-            y: { ticks: { color: textColor }, grid: { color: gridColor }, max: 100, beginAtZero: true },
+            y: { ticks: { color: textColor }, grid: { color: gridColor }, beginAtZero: true },
+          },
+        },
+      });
+    } else if (tabId === 'rank') {
+      const ranked = [...students].map(s => ({ name: s.name, total: getTotal(s) })).sort((a, b) => b.total - a.total);
+      chartA = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: ranked.map(r => r.name),
+          datasets: [{
+            label: '总分',
+            data: ranked.map(r => r.total),
+            backgroundColor: ranked.map((_, i) => {
+              if (i === 0) return 'rgba(245,158,11,0.8)'; // gold
+              if (i === 1) return 'rgba(148,163,184,0.7)'; // silver
+              if (i === 2) return 'rgba(180,130,80,0.6)'; // bronze
+              return 'rgba(59,130,246,0.5)';
+            }),
+            borderRadius: 4,
+          }],
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: textColor }, grid: { color: gridColor }, beginAtZero: true, max: TOTAL_FULL },
+            y: { ticks: { color: textColor }, grid: { display: false } },
           },
         },
       });
     } else if (tabId === 'dist') {
-      const ranges = ['0-59', '60-69', '70-79', '80-89', '90-100'];
-      const rangeCounts = ranges.map(() => 0);
+      const ranges = ['< 360', '360-449', '450-539', '540-629', '630-710', '710+'];
+      const counts = ranges.map(() => 0);
       for (const s of students) {
-        const avg = getTotal(s) / 4;
-        if (avg < 60) rangeCounts[0]++;
-        else if (avg < 70) rangeCounts[1]++;
-        else if (avg < 80) rangeCounts[2]++;
-        else if (avg < 90) rangeCounts[3]++;
-        else rangeCounts[4]++;
+        const t = getTotal(s);
+        if (t < 360) counts[0]++;
+        else if (t < 450) counts[1]++;
+        else if (t < 540) counts[2]++;
+        else if (t < 630) counts[3]++;
+        else if (t < 710) counts[4]++;
+        else counts[5]++;
       }
-      distChart = new Chart(ctx, {
+      chartA = new Chart(ctx, {
         type: 'bar',
         data: {
           labels: ranges,
           datasets: [{
             label: '人数',
-            data: rangeCounts,
+            data: counts,
             backgroundColor: [
-              'rgba(239,68,68,0.7)',
-              'rgba(245,158,11,0.7)',
-              'rgba(59,130,246,0.7)',
-              'rgba(34,197,94,0.7)',
-              'rgba(168,85,247,0.7)',
+              'rgba(239,68,68,0.7)', 'rgba(245,158,11,0.7)', 'rgba(234,179,8,0.7)',
+              'rgba(59,130,246,0.7)', 'rgba(34,197,94,0.7)', 'rgba(168,85,247,0.7)',
             ],
             borderRadius: 6,
           }],
         },
         options: {
-          responsive: true,
-          maintainAspectRatio: false,
+          responsive: true, maintainAspectRatio: false,
           plugins: { legend: { display: false } },
           scales: {
             x: { ticks: { color: textColor }, grid: { display: false } },
@@ -536,15 +512,13 @@ function renderCharts(): HTMLElement | null {
         },
       });
     } else if (tabId === 'radar') {
-      const stats = calcStats();
-      if (!stats) return;
-      radarChart = new Chart(ctx, {
+      chartA = new Chart(ctx, {
         type: 'radar',
         data: {
           labels: SUBJECTS.map(s => s.label),
           datasets: [{
-            label: '班级均分',
-            data: [stats.avgListening, stats.avgReading, stats.avgWriting, stats.avgSpeaking],
+            label: '班级得分率(%)',
+            data: SUBJECTS.map(sub => Math.round(stats.subjectAvgs[sub.key] / (SUBJECTS.find(s => s.key === sub.key)?.full ?? 1) * 1000) / 10),
             backgroundColor: 'rgba(59,130,246,0.15)',
             borderColor: 'rgba(59,130,246,0.8)',
             pointBackgroundColor: 'rgba(59,130,246,1)',
@@ -552,16 +526,14 @@ function renderCharts(): HTMLElement | null {
           }],
         },
         options: {
-          responsive: true,
-          maintainAspectRatio: false,
+          responsive: true, maintainAspectRatio: false,
           plugins: { legend: { labels: { color: textColor } } },
           scales: {
             r: {
-              min: 0,
-              max: 100,
+              min: 0, max: 100,
               ticks: { color: textColor, backdropColor: 'transparent', stepSize: 20 },
               grid: { color: gridColor },
-              pointLabels: { color: textColor, font: { size: 13 } },
+              pointLabels: { color: textColor, font: { size: 12 } },
             },
           },
         },
@@ -570,91 +542,59 @@ function renderCharts(): HTMLElement | null {
   }
 
   for (const tab of tabs) {
-    const btn = el('button', {
+    const btn = h('button', {
       className: 'px-3 py-1.5 text-xs rounded-lg cursor-pointer transition-colors',
       id: `tab-${tab.id}`,
+      onClick: () => {
+        activeTab = tab.id;
+        for (const t of tabs) {
+          const b = document.getElementById(`tab-${t.id}`);
+          if (b) setTabStyle(b, t.id === activeTab);
+        }
+        drawChart(tab.id);
+      },
     }, [tab.label]);
-    updateTabStyle(btn, tab.id === activeTab);
-    btn.addEventListener('click', () => {
-      activeTab = tab.id;
-      for (const t of tabs) {
-        const b = document.getElementById(`tab-${t.id}`);
-        if (b) updateTabStyle(b as HTMLElement, t.id === activeTab);
-      }
-      drawChart(tab.id);
-    });
+    setTabStyle(btn, tab.id === activeTab);
     tabRow.appendChild(btn);
   }
 
   card.appendChild(tabRow);
-  card.appendChild(chartContainer);
-
-  // Delay chart drawing to ensure canvas is mounted
+  card.appendChild(chartWrap);
   setTimeout(() => drawChart(activeTab), 50);
 
   return card;
 }
 
-function updateTabStyle(btn: HTMLElement, isActive: boolean): void {
-  if (isActive) {
-    btn.style.background = 'var(--accent)';
-    btn.style.color = '#fff';
-    btn.style.border = 'none';
-  } else {
-    btn.style.background = 'var(--bg)';
-    btn.style.color = 'var(--fg)';
-    btn.style.border = '1px solid var(--border)';
-  }
+function destroyCharts(): void {
+  if (chartA) { chartA.destroy(); chartA = null; }
+  if (chartB) { chartB.destroy(); chartB = null; }
 }
 
 // ==================== Event Handlers ====================
 
 function handleSubmit(): void {
-  const nameInput = document.getElementById('input-name') as HTMLInputElement | null;
+  const nameInput = document.getElementById('inp-name') as HTMLInputElement | null;
   const name = nameInput?.value.trim() ?? '';
-  if (!name) {
-    nameInput?.focus();
-    return;
-  }
+  if (!name) { nameInput?.focus(); return; }
 
   const scores: Record<string, number> = {};
   for (const sub of SUBJECTS) {
-    const input = document.getElementById(`input-${sub.key}`) as HTMLInputElement | null;
+    const input = document.getElementById(`inp-${sub.key}`) as HTMLInputElement | null;
     const val = input?.value.trim() ?? '';
-    if (val === '') {
-      input?.focus();
-      return;
-    }
+    if (val === '') { input?.focus(); return; }
     const num = Number(val);
-    if (isNaN(num) || num < 0 || num > 100) {
-      input?.focus();
-      return;
-    }
-    scores[sub.key] = clampScore(num);
+    if (isNaN(num) || num < 0 || num > sub.full) { input?.focus(); return; }
+    scores[sub.key] = clampScore(num, sub.full);
   }
 
   if (editingId) {
     const idx = students.findIndex(s => s.id === editingId);
     if (idx !== -1) {
-      students[idx] = {
-        id: editingId,
-        name,
-        listening: scores['listening'],
-        reading: scores['reading'],
-        writing: scores['writing'],
-        speaking: scores['speaking'],
-      };
+      students[idx] = { id: editingId, name, ...scores } as Student;
     }
     editingId = null;
   } else {
-    students.push({
-      id: generateId(),
-      name,
-      listening: scores['listening'],
-      reading: scores['reading'],
-      writing: scores['writing'],
-      speaking: scores['speaking'],
-    });
+    students.push({ id: genId(), name, ...scores } as Student);
   }
 
   saveStudents(students);
@@ -664,11 +604,7 @@ function handleSubmit(): void {
 function handleEdit(id: string): void {
   editingId = id;
   render();
-  // Focus name input
-  setTimeout(() => {
-    const nameInput = document.getElementById('input-name') as HTMLInputElement | null;
-    nameInput?.focus();
-  }, 50);
+  setTimeout(() => { (document.getElementById('inp-name') as HTMLInputElement | null)?.focus(); }, 50);
 }
 
 function handleCancelEdit(): void {
@@ -692,12 +628,11 @@ function handleClearAll(): void {
 }
 
 function handleExport(): void {
-  const data = JSON.stringify(students, null, 2);
-  const blob = new Blob([data], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify(students, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `grades-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = `班级成绩-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -712,27 +647,29 @@ function handleImport(): void {
     const reader = new FileReader();
     reader.addEventListener('load', () => {
       try {
-        const imported = JSON.parse(reader.result as string) as Student[];
-        if (!Array.isArray(imported)) return;
-        // Validate structure
-        const valid = imported.every(
-          s => s.id && s.name && typeof s.listening === 'number' && typeof s.reading === 'number' && typeof s.writing === 'number' && typeof s.speaking === 'number'
+        const parsed = JSON.parse(reader.result as string) as Student[];
+        if (!Array.isArray(parsed)) return;
+        const valid = parsed.every(s =>
+          s.id && s.name
+          && typeof s.chinese === 'number' && typeof s.math === 'number'
+          && typeof s.english === 'number' && typeof s.physics === 'number'
+          && typeof s.chemistry === 'number' && typeof s.biology === 'number'
         );
         if (!valid) return;
-        students = imported.map(s => ({
-          id: s.id || generateId(),
+        students = parsed.map(s => ({
+          id: s.id || genId(),
           name: s.name,
-          listening: clampScore(s.listening),
-          reading: clampScore(s.reading),
-          writing: clampScore(s.writing),
-          speaking: clampScore(s.speaking),
+          chinese: clampScore(s.chinese, 150),
+          math: clampScore(s.math, 150),
+          english: clampScore(s.english, 150),
+          physics: clampScore(s.physics, 100),
+          chemistry: clampScore(s.chemistry, 100),
+          biology: clampScore(s.biology, 100),
         }));
         saveStudents(students);
         editingId = null;
         render();
-      } catch {
-        // Invalid JSON, ignore
-      }
+      } catch { /* invalid JSON, ignore */ }
     });
     reader.readAsText(file);
   });
@@ -744,22 +681,19 @@ function handleImport(): void {
 function render(): void {
   const app = document.getElementById('app');
   if (!app) return;
-
   app.innerHTML = '';
+  destroyCharts();
+
   app.appendChild(renderHeader());
   app.appendChild(renderForm());
 
   const stats = calcStats();
-  if (stats) {
-    app.appendChild(renderStats(stats));
-  }
+  if (stats) app.appendChild(renderStats(stats));
 
   app.appendChild(renderTable());
 
   const charts = renderCharts();
-  if (charts) {
-    app.appendChild(charts);
-  }
+  if (charts) app.appendChild(charts);
 }
 
 // ==================== Init ====================
