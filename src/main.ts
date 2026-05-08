@@ -367,6 +367,7 @@ function renderTable(): HTMLElement {
       style: 'text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; text-decoration-color: var(--muted);',
       onClick: () => { focusTarget = { type: 'student', id: s.id }; render(); },
     }, [s.name]);
+    row.appendChild(nameTd);
 
     // Subjects (clickable → focus subject)
     for (const sub of SUBJECTS) {
